@@ -2238,6 +2238,39 @@
 </details>
 
 <details>
+<summary><b><strong>Snapdragon 7s Gen 3/7s Gen 4 Devices</strong></b></summary>
+
+<br>
+
+<details>
+<summary><b><strong>Xiaomi Devices</strong></b></summary>
+
+## Xiaomi Redmi Pad 2 Pro
+
+**State:** Inactive <br>
+**Codename:** flute
+
+**Contributors:** 
+
+### UEFI Status
+
+| Feature            | Description | State |
+|:-------------------|:------------|:-----:|
+| Display            |             | ❔    |
+| Internal Storage   |             | ❔    |
+| Side Buttons       |             | ❔    |
+| USB Host Mode      |             | ❔    |
+| USB Device Mode    |             | ❔    |
+| SD Card            |             | ❔    |
+| Mass Storage       |             | ❔    |
+| Windows Boot       |             | ❌    |
+| Linux Boot         |             | ❔    |
+
+</details>
+
+</details>
+
+<details>
 <summary><b><strong>Snapdragon 7s Gen 2/6 Gen 1 Devices</strong></b></summary>
 
 <br>
