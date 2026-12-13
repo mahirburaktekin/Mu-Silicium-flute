@@ -1,0 +1,28 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = VbStateDxe
+  FILE_GUID                      = 74E66FA5-3044-418D-A083-6BB2C1AE8D29
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = VbStateDxeEntry
+
+[Sources]
+  VbStateDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiPartitionInfoProtocolGuid                 ## CONSUMES
+  gEfiBlockIoProtocolGuid                       ## CONSUMES
+
+[Depex]
+  TRUE

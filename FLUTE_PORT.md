@@ -90,8 +90,17 @@ once the base boots. The device reaches BDS ("Failed to Find an Operating System
 - Append-DTB required a merged `Resources/DTBs/flute.dtb` (VolcanoP base + flute overlay via `fdtoverlay`).
 
 ### 7. A driver pulled from a same-family (peridot / SM8635) dump
-`VbStateProbeDxe` was tried but **removed**: it writes the `devinfo` partition (persistent),
-embeds peridot's memory map, and broke the logo/menu on flute. Not used.
+`VbStateProbeDxe` (donor, peridot / SM8635) was tried but **removed**: it embedded peridot's
+memory map and broke the logo/menu on flute.
+
+It has been replaced by a clean flute-specific driver, `VbStateDxe`
+(`Platforms/Xiaomi/flutePkg/Drivers/VbStateDxe/`). It persists the device's unlock/tamper
+state into the `devinfo` partition using only standard BlockIo — no embedded memory map, so it
+does not disturb display/reserved setup. It verifies the `ANDROID-BOOT!` magic before writing,
+is idempotent, and honours the BlockIo read-only flag. This is a **persistent** write (the one
+exception to the otherwise RAM-only, non-destructive test flow); it reflects the device's real
+state (unlocked + custom firmware) and does not spoof a locked/verified state. Remove its line
+from `Include/DXE.inc` to disable. See that driver's `README.md`.
 
 ---
 

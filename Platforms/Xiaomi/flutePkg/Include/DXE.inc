@@ -44,6 +44,10 @@
 
   # UFS: only the sleep -> wakeup (SSU active) patch; the gear wakeup part breaks on this build.
   INF Binaries/flute/QcomPkg/Drivers/UFSDxe/UFSDxe.inf
+
+  # Persist unlock/tamper state into the devinfo partition (see Drivers/VbStateDxe/README.md).
+  # Persistent write; remove this line to disable. Placed after the storage stack so devinfo exists.
+  INF flutePkg/Drivers/VbStateDxe/VbStateDxe.inf
   INF Binaries/flute/QcomPkg/Drivers/CmdDbDxe/CmdDbDxe.inf
   INF Binaries/flute/QcomPkg/Drivers/PwrUtilsDxe/PwrUtilsDxe.inf
   INF Binaries/flute/QcomPkg/Drivers/RpmhDxe/RpmhDxe.inf

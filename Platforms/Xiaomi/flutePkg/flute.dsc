@@ -85,6 +85,7 @@
   # ACPI Tables
   #
   flutePkg/Drivers/ShengKeyInputDxe/ShengKeyInputDxe.inf
+  flutePkg/Drivers/VbStateDxe/VbStateDxe.inf
 
   # TODO: Enable once Silicium-ACPI has flute Tables.
   flute/AcpiTables.inf
