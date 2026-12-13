@@ -24,5 +24,9 @@
   gEfiPartitionInfoProtocolGuid                 ## CONSUMES
   gEfiBlockIoProtocolGuid                       ## CONSUMES
 
+[Guids]
+  gEfiEndOfDxeEventGroupGuid                    ## CONSUMES ## Event
+  gEfiEventReadyToBootGuid                      ## CONSUMES ## Event
+
 [Depex]
   TRUE

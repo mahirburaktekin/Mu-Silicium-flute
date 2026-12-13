@@ -14,11 +14,12 @@
   sees a consistent unlocked/tampered device instead of reading stale factory
   state. It does NOT spoof a locked or "verified/green" state.
 
-  Unlike the earlier donor `VbStateProbeDxe` (removed during bring-up), this
-  driver talks only to the `devinfo` partition through standard BlockIo. It
-  carries no embedded platform memory map, so it cannot disturb display or
-  reserved-region setup. It is idempotent: if the flags are already set it
-  writes nothing.
+  Internal storage is normally only connected during the BDS boot phase, so a
+  driver that waits passively never sees `devinfo` when the user stops at the
+  boot menu. This driver therefore forces the storage stack to connect (at
+  EndOfDxe and ReadyToBoot, and once at entry), then scans the resulting
+  partitions. It talks only to the `devinfo` partition through standard
+  BlockIo, carries no embedded platform memory map, and is idempotent.
 
   WARNING: this performs a PERSISTENT write to internal storage. It is gated by
   a magic-check (it refuses to touch a block that is not a device_info record)
@@ -36,6 +37,7 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/PartitionInfo.h>
+#include <Guid/EventGroup.h>
 
 //
 // LK `struct device_info` layout (the record stored at the start of `devinfo`):
@@ -43,7 +45,6 @@
 //   [13]       BOOLEAN is_unlocked
 //   [14]       BOOLEAN is_tampered
 //   [15]       BOOLEAN is_verified
-//   ...        (panel id, versions, verity mode, ...)
 //
 #define DEVINFO_MAGIC            "ANDROID-BOOT!"
 #define DEVINFO_MAGIC_SIZE       13
@@ -61,9 +62,18 @@
 //
 #define VBSTATE_SET_TAMPERED     1
 
-STATIC BOOLEAN    mVbStateDone = FALSE;
-STATIC EFI_EVENT  mVbStateNotifyEvent = NULL;
-STATIC VOID       *mVbStateNotifyReg  = NULL;
+//
+// Outcome log level. The DEBUG build's print-error-level does not include
+// DEBUG_INFO, so build a diagnostic image with -DVBSTATE_DIAG to make the
+// outcome lines (and a header dump) show on the framebuffer console.
+//
+#ifdef VBSTATE_DIAG
+#define VB_LOG  DEBUG_ERROR
+#else
+#define VB_LOG  DEBUG_INFO
+#endif
+
+STATIC BOOLEAN  mVbStateDone = FALSE;
 
 /**
   Allocate a BlockIo-aligned buffer. Returns the usable (aligned) pointer in
@@ -78,11 +88,9 @@ AllocIoBuffer (
   OUT VOID    **Raw
   )
 {
-  UINTN  Slack;
   UINTN  Addr;
 
-  Slack = (IoAlign > 1) ? IoAlign : 0;
-  *Raw  = AllocateZeroPool (BlockSize + Slack);
+  *Raw = AllocateZeroPool (BlockSize + ((IoAlign > 1) ? IoAlign : 0));
   if (*Raw == NULL) {
     return EFI_OUT_OF_RESOURCES;
   }
@@ -97,8 +105,8 @@ AllocIoBuffer (
 }
 
 /**
-  Read the device_info block from a devinfo BlockIo handle, verify the magic,
-  set the unlock/tamper flags if they are not already set, and write it back.
+  Read the device_info block, verify the magic, set the unlock/tamper flags if
+  needed, and write it back.
 **/
 STATIC
 VOID
@@ -113,13 +121,11 @@ ApplyVbState (
   UINT32      BlockSize;
 
   if ((BlockIo->Media == NULL) || !BlockIo->Media->MediaPresent) {
-    DEBUG ((DEBUG_WARN, "VbState: devinfo media not present\n"));
     return;
   }
 
   BlockSize = BlockIo->Media->BlockSize;
   if (BlockSize < DEVINFO_OFF_IS_TAMPERED + 1) {
-    DEBUG ((DEBUG_WARN, "VbState: block size %u too small\n", BlockSize));
     return;
   }
 
@@ -128,48 +134,40 @@ ApplyVbState (
     return;
   }
 
-  Info   = (UINT8 *)Aligned;
+  Info = (UINT8 *)Aligned;
 
-  //
-  // The device_info record lives in the first block of the partition (LBA 0
-  // relative to this BlockIo, which PartitionDxe scopes to the partition).
-  //
-  Status = BlockIo->ReadBlocks (
-                      BlockIo,
-                      BlockIo->Media->MediaId,
-                      0,
-                      BlockSize,
-                      Info
-                      );
+  Status = BlockIo->ReadBlocks (BlockIo, BlockIo->Media->MediaId, 0, BlockSize, Info);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "VbState: read devinfo failed - %r\n", Status));
     FreePool (Raw);
     return;
   }
 
+  DEBUG ((
+    VB_LOG,
+    "VbState: devinfo blk0 = %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x | 0d=%02x 0e=%02x\n",
+    Info[0], Info[1], Info[2], Info[3], Info[4], Info[5], Info[6],
+    Info[7], Info[8], Info[9], Info[10], Info[11], Info[12],
+    Info[DEVINFO_OFF_IS_UNLOCKED], Info[DEVINFO_OFF_IS_TAMPERED]
+    ));
+
   if (CompareMem (Info, DEVINFO_MAGIC, DEVINFO_MAGIC_SIZE) != 0) {
     //
     // Not a device_info record - refuse to touch it, never corrupt the block.
     //
     DEBUG ((DEBUG_WARN, "VbState: devinfo magic mismatch, leaving block untouched\n"));
+    mVbStateDone = TRUE;
     FreePool (Raw);
     return;
   }
 
-  DEBUG ((
-    DEBUG_INFO,
-    "VbState: devinfo found (is_unlocked=%u is_tampered=%u)\n",
-    Info[DEVINFO_OFF_IS_UNLOCKED],
-    Info[DEVINFO_OFF_IS_TAMPERED]
-    ));
+  DEBUG ((VB_LOG, "VbState: devinfo found (is_unlocked=%u is_tampered=%u)\n",
+    Info[DEVINFO_OFF_IS_UNLOCKED], Info[DEVINFO_OFF_IS_TAMPERED]));
 
-  //
-  // Idempotent: if already in the target state, do not write.
-  //
   if ((Info[DEVINFO_OFF_IS_UNLOCKED] == 1) &&
       (!VBSTATE_SET_TAMPERED || (Info[DEVINFO_OFF_IS_TAMPERED] == 1)))
   {
-    DEBUG ((DEBUG_INFO, "VbState: already applied, nothing to write\n"));
+    DEBUG ((VB_LOG, "VbState: already applied, nothing to write\n"));
     mVbStateDone = TRUE;
     FreePool (Raw);
     return;
@@ -186,13 +184,7 @@ ApplyVbState (
   Info[DEVINFO_OFF_IS_TAMPERED] = 1;
 #endif
 
-  Status = BlockIo->WriteBlocks (
-                      BlockIo,
-                      BlockIo->Media->MediaId,
-                      0,
-                      BlockSize,
-                      Info
-                      );
+  Status = BlockIo->WriteBlocks (BlockIo, BlockIo->Media->MediaId, 0, BlockSize, Info);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_ERROR, "VbState: write devinfo failed - %r\n", Status));
     FreePool (Raw);
@@ -200,10 +192,47 @@ ApplyVbState (
   }
 
   BlockIo->FlushBlocks (BlockIo);
-  DEBUG ((DEBUG_INFO, "VbState: devinfo updated and flushed (unlocked/tampered)\n"));
+  DEBUG ((VB_LOG, "VbState: devinfo updated and flushed (unlocked/tampered)\n"));
   mVbStateDone = TRUE;
 
   FreePool (Raw);
+}
+
+/**
+  Case-insensitive test: does the GPT partition name equal "devinfo" (allowing
+  a suffix such as _a/_b)?
+**/
+STATIC
+BOOLEAN
+IsDevinfoName (
+  IN CONST CHAR16  *Name
+  )
+{
+  CONST CHAR16  *Want;
+  CHAR16        a;
+  CHAR16        b;
+
+  Want = DEVINFO_PARTITION_LABEL;
+  while (*Want != 0) {
+    a = *Name;
+    b = *Want;
+    if ((a >= L'A') && (a <= L'Z')) {
+      a = (CHAR16)(a + 0x20);
+    }
+
+    if ((b >= L'A') && (b <= L'Z')) {
+      b = (CHAR16)(b + 0x20);
+    }
+
+    if (a != b) {
+      return FALSE;
+    }
+
+    Name++;
+    Want++;
+  }
+
+  return TRUE;
 }
 
 /**
@@ -220,35 +249,49 @@ InspectHandle (
   EFI_PARTITION_INFO_PROTOCOL  *PartInfo;
   EFI_BLOCK_IO_PROTOCOL        *BlockIo;
 
-  Status = gBS->HandleProtocol (
-                  Handle,
-                  &gEfiPartitionInfoProtocolGuid,
-                  (VOID **)&PartInfo
-                  );
+  Status = gBS->HandleProtocol (Handle, &gEfiPartitionInfoProtocolGuid, (VOID **)&PartInfo);
   if (EFI_ERROR (Status) || (PartInfo->Type != PARTITION_TYPE_GPT)) {
     return;
   }
 
-  if (StrnCmp (
-        PartInfo->Info.Gpt.PartitionName,
-        DEVINFO_PARTITION_LABEL,
-        StrLen (DEVINFO_PARTITION_LABEL)
-        ) != 0)
-  {
+  if (!IsDevinfoName (PartInfo->Info.Gpt.PartitionName)) {
     return;
   }
 
-  Status = gBS->HandleProtocol (
-                  Handle,
-                  &gEfiBlockIoProtocolGuid,
-                  (VOID **)&BlockIo
-                  );
+  Status = gBS->HandleProtocol (Handle, &gEfiBlockIoProtocolGuid, (VOID **)&BlockIo);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "VbState: devinfo has no BlockIo - %r\n", Status));
     return;
   }
 
   ApplyVbState (BlockIo);
+}
+
+/**
+  Force the whole handle database to connect, so the UFS controller and its GPT
+  partitions are enumerated even when we stopped at the boot menu.
+**/
+STATIC
+VOID
+ConnectAll (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  EFI_HANDLE  *Handles;
+  UINTN       Count;
+  UINTN       Index;
+
+  Status = gBS->LocateHandleBuffer (AllHandles, NULL, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  for (Index = 0; Index < Count; Index++) {
+    gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
+  }
+
+  FreePool (Handles);
 }
 
 /**
@@ -265,16 +308,13 @@ ScanAllPartitions (
   UINTN       Count;
   UINTN       Index;
 
-  Status = gBS->LocateHandleBuffer (
-                  ByProtocol,
-                  &gEfiPartitionInfoProtocolGuid,
-                  NULL,
-                  &Count,
-                  &Handles
-                  );
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiPartitionInfoProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
+    DEBUG ((VB_LOG, "VbState: no PartitionInfo handles yet\n"));
     return;
   }
+
+  DEBUG ((VB_LOG, "VbState: scanning %u partitions for devinfo\n", (UINT32)Count));
 
   for (Index = 0; (Index < Count) && !mVbStateDone; Index++) {
     InspectHandle (Handles[Index]);
@@ -284,32 +324,36 @@ ScanAllPartitions (
 }
 
 /**
-  Notification fired as PartitionInfo handles appear (partitions are often
-  enumerated late, during the BDS connect phase).
+  Connect storage then scan. Used at entry and from event callbacks.
 **/
 STATIC
 VOID
-EFIAPI
-PartitionNotify (
-  IN EFI_EVENT  Event,
-  IN VOID       *Context
+ConnectAndScan (
+  VOID
   )
 {
   if (mVbStateDone) {
     return;
   }
 
+  ConnectAll ();
   ScanAllPartitions ();
+}
 
-  if (mVbStateDone && (mVbStateNotifyEvent != NULL)) {
-    gBS->CloseEvent (mVbStateNotifyEvent);
-    mVbStateNotifyEvent = NULL;
-  }
+STATIC
+VOID
+EFIAPI
+VbStateEvent (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  ConnectAndScan ();
 }
 
 /**
-  Entry point. Register for PartitionInfo arrivals and sweep any that already
-  exist.
+  Entry point. Try once now, and arrange to try again at EndOfDxe and
+  ReadyToBoot, by which point the storage stack is certainly up.
 **/
 EFI_STATUS
 EFIAPI
@@ -318,36 +362,27 @@ VbStateDxeEntry (
   IN EFI_SYSTEM_TABLE  *SystemTable
   )
 {
-  EFI_STATUS  Status;
+  EFI_EVENT  Event;
 
-  Status = gBS->CreateEvent (
-                  EVT_NOTIFY_SIGNAL,
-                  TPL_CALLBACK,
-                  PartitionNotify,
-                  NULL,
-                  &mVbStateNotifyEvent
-                  );
-  if (!EFI_ERROR (Status)) {
-    Status = gBS->RegisterProtocolNotify (
-                    &gEfiPartitionInfoProtocolGuid,
-                    mVbStateNotifyEvent,
-                    &mVbStateNotifyReg
-                    );
-    if (EFI_ERROR (Status)) {
-      gBS->CloseEvent (mVbStateNotifyEvent);
-      mVbStateNotifyEvent = NULL;
-    }
-  }
+  gBS->CreateEventEx (
+         EVT_NOTIFY_SIGNAL,
+         TPL_CALLBACK,
+         VbStateEvent,
+         NULL,
+         &gEfiEndOfDxeEventGroupGuid,
+         &Event
+         );
 
-  //
-  // Handle partitions that were already enumerated before we registered.
-  //
-  ScanAllPartitions ();
+  gBS->CreateEventEx (
+         EVT_NOTIFY_SIGNAL,
+         TPL_CALLBACK,
+         VbStateEvent,
+         NULL,
+         &gEfiEventReadyToBootGuid,
+         &Event
+         );
 
-  if (mVbStateDone && (mVbStateNotifyEvent != NULL)) {
-    gBS->CloseEvent (mVbStateNotifyEvent);
-    mVbStateNotifyEvent = NULL;
-  }
+  ConnectAndScan ();
 
   return EFI_SUCCESS;
 }
